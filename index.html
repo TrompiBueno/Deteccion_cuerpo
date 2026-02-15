@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Detección de Cuerpo</title>
+<style>
+body { margin:0; background:black; overflow:hidden; font-family:monospace; color:cyan; }
+canvas { position:absolute; top:0; left:0; }
+video { display:none; }
+
+#panel {
+  position: fixed;
+  right: 12px;
+  top: 12px;
+  width: 320px;
+  background: rgba(0,0,0,0.85);
+  border: 1px solid cyan;
+  padding: 12px;
+  z-index: 10;
+}
+h2 { margin:0 0 10px; text-align:center; font-size:16px; }
+label { display:block; margin-bottom:6px; cursor:pointer; }
+hr { border:none; border-top:1px solid #00aaaa; margin:8px 0; }
+#status { margin-top:8px; color:lime; font-size:13px; }
+a { display:block; margin-top:10px; text-align:center; color:cyan; text-decoration:none; border:1px solid cyan; padding:6px; }
+a:hover { background:cyan; color:black; }
+</style>
+</head>
+<body>
+
+<div id="panel">
+<h2>Detección de Cuerpo</h2>
+
+<label><input type="checkbox" id="showCamera"> Mostrar cámara</label>
+
+<hr>
+<label><input type="checkbox" id="bodyPoints"> Puntos</label>
+<label><input type="checkbox" id="bodyLines"> Líneas</label>
+
+<strong>Zonas cuerpo</strong>
+<label><input type="checkbox" id="zoneHead"> Cabeza</label>
+<label><input type="checkbox" id="zoneArms"> Brazos</label>
+<label><input type="checkbox" id="zoneLegs"> Piernas</label>
+
+<hr>
+<strong>Cosas de manos</strong>
+<label><input type="checkbox" id="handsIndicators"> Mostrar indicadores de manos</label>
+
+<div id="status"></div>
+<a href="https://trompibueno.github.io/Deteccion">Ir al inicio</a>
+</div>
+
+<video id="video" autoplay playsinline muted></video>
+<canvas id="canvas"></canvas>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+<script>
+const video = document.getElementById("video");
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+const showCamera = document.getElementById("showCamera");
+const bodyPoints = document.getElementById("bodyPoints");
+const bodyLines = document.getElementById("bodyLines");
+const zoneHead = document.getElementById("zoneHead");
+const zoneArms = document.getElementById("zoneArms");
+const zoneLegs = document.getElementById("zoneLegs");
+const handsIndicators = document.getElementById("handsIndicators");
+
+// desactivado por defecto
+document.querySelectorAll("input[type=checkbox]").forEach(c => c.checked = false);
+
+// Zonas y conexiones
+const HEAD = [0];
+const ARMS = [11,12,13,14,15,16];
+const LEGS = [23,24,25,26,27,28];
+const BODY_CONNECTIONS = [
+  [11,12],[11,13],[13,15],[12,14],[14,16],
+  [11,23],[12,24],[23,24],
+  [23,25],[25,27],[24,26],[26,28]
+];
+
+let latestPose = null, poseBusy = false;
+
+const pose = new Pose({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${f}` });
+pose.setOptions({ modelComplexity:1, minDetectionConfidence:0.6, minTrackingConfidence:0.6 });
+pose.onResults(r => { latestPose = r; poseBusy=false; });
+
+function drawZone(points, indices, color){
+  ctx.fillStyle = color;
+  indices.forEach(i=>{ const p=points[i]; ctx.fillRect(p.x*canvas.width-3,p.y*canvas.height-3,6,6); });
+}
+
+function drawBody(points){
+  if(bodyPoints.checked){ ctx.fillStyle="#00ffff"; points.forEach(p=>ctx.fillRect(p.x*canvas.width-1,p.y*canvas.height-1,2,2)); }
+  if(bodyLines.checked){ ctx.strokeStyle="rgba(0,255,255,0.5)"; ctx.lineWidth=3; BODY_CONNECTIONS.forEach(c=>{const a=points[c[0]],b=points[c[1]]; ctx.beginPath(); ctx.moveTo(a.x*canvas.width,a.y*canvas.height); ctx.lineTo(b.x*canvas.width,b.y*canvas.height); ctx.stroke();}); }
+  if(zoneHead.checked) drawZone(points, HEAD, "#ff0000");
+  if(zoneArms.checked) drawZone(points, ARMS, "#00ff00");
+  if(zoneLegs.checked) drawZone(points, LEGS, "#ff00ff");
+}
+
+function drawHandsIndicators(points){
+  if(!handsIndicators.checked) return;
+  // Muñecas: izquierda(15), derecha(16)
+  const left = points[15], right = points[16];
+  if(left){ ctx.fillStyle="#ff00ff"; ctx.beginPath(); ctx.arc(left.x*canvas.width,left.y*canvas.height,8,0,Math.PI*2); ctx.fill(); }
+  if(right){ ctx.fillStyle="#00ff00"; ctx.beginPath(); ctx.arc(right.x*canvas.width,right.y*canvas.height,8,0,Math.PI*2); ctx.fill(); }
+
+  // Distancia entre manos
+  if(left && right){
+    const dist = Math.hypot(left.x-right.x,left.y-right.y);
+    ctx.fillStyle="yellow";
+    ctx.font="14px monospace";
+    ctx.fillText(`Distancia manos: ${dist.toFixed(2)}`, 10, 20);
+  }
+
+  // Altura más alta
+  let maxY = Math.min(left?left.y:1, right?right.y:1);
+  ctx.fillStyle="cyan";
+  ctx.fillText(`Altura mano más alta: ${(1-maxY).toFixed(2)}`, 10, 40);
+
+  // Flechas hacia arriba o abajo
+  if(left){ ctx.fillText(left.y<0.4?"⬆":"⬇", left.x*canvas.width-5, left.y*canvas.height-10); }
+  if(right){ ctx.fillText(right.y<0.4?"⬆":"⬇", right.x*canvas.width-5, right.y*canvas.height-10); }
+}
+
+function render(){
+  if(video.videoWidth===0){ requestAnimationFrame(render); return; }
+  canvas.width=video.videoWidth; canvas.height=video.videoHeight;
+
+  if(showCamera.checked) ctx.drawImage(video,0,0,canvas.width,canvas.height);
+  else{ ctx.fillStyle="black"; ctx.fillRect(0,0,canvas.width,canvas.height); }
+
+  if(latestPose?.poseLandmarks){
+    drawBody(latestPose.poseLandmarks);
+    drawHandsIndicators(latestPose.poseLandmarks);
+  }
+
+  requestAnimationFrame(render);
+}
+requestAnimationFrame(render);
+
+const camera = new Camera(video,{ width:640, height:480, onFrame: async ()=>{
+  if(!poseBusy){ poseBusy=true; await pose.send({image:video}); }
+}});
+camera.start();
+</script>
+</body>
+</html>
